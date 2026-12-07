@@ -1,0 +1,138 @@
+---
+title: "Residual Quality in DML"
+description: "Prediction problems are still important in causal ones"
+date: 2026-12-06
+author: "Julian Hsu"
+categories: [Estimation] 
+---
+
+This post discusses the importance of prediction problems in causal ones. We show that 
+unbiased causal estimates from non-experimental data depends on how well we 
+predict the (1) outcome and (2) treatment status. Our simulation shows that 
+practitioners should iterate on predicting them before going to causal modeling.
+
+We back up this simulation result by connecting it to the [Frisch-Waugh-Lovell (FWL) Theorem](https://en.wikipedia.org/wiki/Frisch%E2%80%93Waugh%E2%80%93Lovell_theorem),
+which is fundamental to observational causal analysis. FWL is fundamental to double machine learning (DML), a popular
+observational model. 
+
+I specifically call out DML as I suspect it is an overlap between
+those with more causal model training (like myself) and those with more 
+traditional ML training. DML provides a place for how we can identify the 
+prediction components of the causal problem.
+
+
+## Setup 
+
+Without experimental data, we need to estimate arguably causal impacts by mining 
+variation in the treatment and outcome. In experiments, variation in treatment is random
+so it is straightforward to attribute causality. Outside of experiments, other factors
+can influence treatment, leading to selection bias.
+
+We often control for as many features as possible to eliminate selection bias. This post
+will go into the mechanics of why and how this works. 
+
+Suppose the true data generating process is: 
+
+$$
+\begin{align}
+Y_i  & = f(X_i ; \beta) + \pi W_i + e_i \\
+W_i & = g(X_i; \alpha) + \zeta_i 
+\end{align}
+$$
+where each unit $i$ 's treatment status is $W_i$. The functions $f()$ and $g()$ are purposely ambiguous: it can be 
+linear or non-linear. Since both depend on $X_i$, we would have selection bias if we 
+simply compared $Y_i$ across treatment status. 
+
+**The first model we all run** is ordinary least squares. It is fast and theoretically valid 
+if the true DGP is *linear enough*. We will get into *linear enough* soon.
+
+$$ Y_i  = \beta X_i + \pi W_i + e_i$$
+
+Controlling for $X_i$ removes variation in both $Y_i$ and $W_i$ driven by linear patterns with $X_i$. Therefore, $\pi$ is the 
+impact of $W_i$ on $Y_i$. This is a special case application of the 
+Frisch-Waugh-Lovell (FWL) theorem. FWL in fact applies to *any* patterns $X_i$ may have on either $Y_i$ or $W_i$. 
+
+**The second model we all run (probably)** is double machine learning (DML) or otherwise allow for 
+non-linear patterns. Briefly summarizing the DML procedure, we will use ML models 
+to find variation in $Y_i$ and $W_i$ not explained by $X_i$. Then we will 
+run a regression of these unexplained variations to estimate the impact of $W_i$ on $Y_i$. 
+
+DML's main advantage over OLS is its ability to allow for non-linear patterns. 
+So what? That is, how important is it to correctly predict $Y_i$ and $W_i$? 
+
+## Simulation 
+Using simulated data, I study the relationship between the bias of $\pi$ with the 
+prediction performance of $Y_i$ and $W_i$. I create 
+different prediction quality by predicting $Y_i$ and $W_i$ with random forests with different numbers of trees. I expect that with 
+more trees, the better the prediction and the less biased $\pi$ estimate. 
+
+See the jupyter notebook to replicate it in this [git repo](https://github.com/shoepaladin/causalinference_crashcourse/blob/main/OtherMaterial/Causal%20ML%20DML%20and%20Otherwise/Quality%20of%20Residualization.ipynb).
+
+The results in the figure below confirm this hypothesis. The 
+better we can predict $Y$ (measured as the inverse of the RMSE) and $W$ (measured as ROC-AUC),
+the lower the bias on $\pi$. 
+
+::: {.text-center}
+**Better Residualization, Better Estimates**
+
+![](images/output.png)
+:::
+
+## Understanding the Simulation - Frisch Waugh Lovell
+To build an intuitive understanding of how poor residualization leads to bias,
+we will derive the Frisch Waugh Lovell theorem. This is not a complicated proof, and 
+relies on some relatively simple matrix algebra. 
+
+We will start with our equation, the notation of which I have simplified to make our lives easier.
+$$Y = \beta_1 X + \beta_2 W + e $$
+
+We first derive an expression for $\beta_2$, solve a system of equations from taking derivatives,
+and then use matrix algebra.
+
+To derive the expression, remember that the coefficients in OLS are trained 
+to minimize the MSE prediction error.
+$$
+\begin{align}
+MSE & = (Y - \hat{Y})^2 \\ 
+    & = (Y - \hat{\beta}_1X - \hat{\beta}_2 W)^2
+\end{align}
+$$
+We then take the derivative of the MSE with respect to the two coefficients, and 
+then set them to zero. These are called first order conditions.
+$$
+\begin{align}
+\dfrac{\partial MSE}{\partial \hat{\beta}_1} & = 
+ 2 * X' (y - \hat{\beta}_1 X - \hat{\beta}_2 W) & = 0 \\
+\\
+ \dfrac{\partial MSE}{\partial \hat{\beta}_2} & =
+ 2 * W' (y - \hat{\beta}_1 X - \hat{\beta}_2 W) & = 0
+ \end{align}
+$$
+We will temporarily focus on the first FOC. Since the 2 is trivial for this, we can drop it. Whatever minimizes 2 times something also minimizes the same something. Then:
+$\hat{\beta}_1 = (X'X)^{-1}X'(y-\hat{\beta}_2 W)$.
+
+We are now going to plug it back into the second FOC condition. To simplify our lives, I 
+am going to let $M = I - X(X'X)^{-1}X'$. This will become extremely useful for representing residualization within the 
+equation for $\hat{\beta}_2$.
+
+$$\hat{\beta}_2 = (W' M W)^{-1}(W'My)$$
+
+This expression is short and becomes more useful after we invoke two properties of M. It is (1) idempotent, so that $M M = M$ and (2) symmetric so that $M' = M$. 
+This means that we re-write the above expression as:
+
+$$\hat{\beta}_2 = (W' MM' W)^{-1}(W'MM'y)$$
+
+**Residualization appears in this expression** because $W'M = W' - W'X(X'X)^{-1}X'$ . Focusing
+on the second part of that expression, $W'X(X'X)^{-1}$ is just the coefficient from predicting $W$
+based on $X$. So  $W'M$ is the residualized $W$ based on a prediction using  $X$. This extends to the 
+rest of $\hat{\beta}_2$ we have above.
+$$
+\begin{align}
+\hat{\beta}_2 & = (W' MM' W)^{-1}(W'MM'y) \\ 
+\hat{\beta}_2 & = ( (\text{residualized W})' (\text{residualized W}) )^{-1}( (\text{residualized W})' (\text{residualized y})) 
+\end{align}
+$$
+
+**This result gives us intuition.** Here we see that either a bad prediction of $W$ or $y$ biases results. Since the residualized $W$ appears in 
+denominator, it might be more important to get that right, all other things being equal. 
+
